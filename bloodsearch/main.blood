@@ -1,0 +1,145 @@
+/// Driver: dump results for the match check, or time the searches.
+///
+///     bloodsearch dump  <stations.json> <searches.json> [original|bbox]
+///     bloodsearch bench <stations.json> <searches.json> [original|bbox] [runs]
+namespace bloodsearch
+
+/// What a run must consume so nothing can be optimised away.
+@derive(Copy)
+pub struct Checksum {
+    pub hits: u64
+    pub price_sum: f64
+    pub distance_sum: f64
+}
+
+pub fn run_all(stations: [Station], searches: [Search], use_bbox: bool) -> Checksum {
+    let hits = 0
+    let price_sum = 0.0
+    let distance_sum = 0.0
+
+    for search in searches {
+        let found = if use_bbox {
+            search_bbox(stations, search.lat, search.lng, search.fuel, search.radius)
+        } else {
+            search_original(stations, search.lat, search.lng, search.fuel, search.radius)
+        }
+        hits += found.len()
+        for hit in found {
+            price_sum += hit.price
+            distance_sum += hit.rounded
+        }
+    }
+
+    Checksum { hits: hits, price_sum: price_sum, distance_sum: distance_sum }
+}
+
+fn fuel_name(fuel: Fuel) -> str {
+    match fuel {
+        .E10 => "E10",
+        .E5 => "E5",
+        .B7Standard => "B7_STANDARD",
+        .B7Premium => "B7_PREMIUM",
+    }
+}
+
+/// One line per hit, grouped per search, for `python/compare.py` to read.
+fn dump(stations: [Station], searches: [Search], use_bbox: bool) -> str {
+    let out = ""
+    for i in 0..searches.len() {
+        let search = searches[i]
+        let found = if use_bbox {
+            search_bbox(stations, search.lat, search.lng, search.fuel, search.radius)
+        } else {
+            search_original(stations, search.lat, search.lng, search.fuel, search.radius)
+        }
+        out.push("S $i ${found.len()} ${fuel_name(search.fuel)}\n")
+        for hit in found {
+            out.push("${hit.id} ${hit.price} ${hit.rounded} ${hit.exact}\n")
+        }
+    }
+    out
+}
+
+fn read_inputs(
+    stations_path: str,
+    searches_path: str,
+) -> (Vec<Station>, Vec<Search>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let stations: StationFile = std.json.decode(std.sys.Fs.read_text(stations_path)?)?
+    let searches: SearchFile = std.json.decode(std.sys.Fs.read_text(searches_path)?)?
+    (stations.stations, searches.searches)
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: bloodsearch <dump|bench> <stations.json> <searches.json> [original|bbox] [runs]")
+        return 2
+    }
+
+    let mode = args[0]
+    let variant = if args.len() > 3 { args[3].clone() } else { "original" }
+    let use_bbox = variant == "bbox"
+    let runs = if args.len() > 4 {
+        std.num.parse_u64(args[4]) ?? 10
+    } else {
+        10
+    }
+
+    try {
+        let load_start = std.sys.Clock.now()
+        let inputs = read_inputs(args[1], args[2])?
+        let stations = inputs.0
+        let searches = inputs.1
+        let load_ns = std.sys.Clock.now() - load_start
+
+        if mode == "dump" {
+            std.sys.Stdio.write_out(dump(stations.view_of(), searches.view_of(), use_bbox))?
+            return 0
+        }
+
+        if mode != "bench" {
+            std.sys.Stdio.eprintln("unknown mode: $mode")
+            return 2
+        }
+
+        // Warm up, then time each run over the whole search set.
+        let warm = run_all(stations.view_of(), searches.view_of(), use_bbox)
+        std.sys.Stdio.eprintln("warmup hits ${warm.hits}")
+
+        let out = ""
+        out.push("{\"variant\":\"$variant\",\"load_ns\":$load_ns,")
+        out.push("\"searches\":${searches.len()},\"stations\":${stations.len()},")
+        out.push("\"runs\":[")
+        for r in 0..runs {
+            let start = std.sys.Clock.now()
+            let sum = run_all(stations.view_of(), searches.view_of(), use_bbox)
+            let elapsed = std.sys.Clock.now() - start
+            if r > 0 {
+                out.push(",")
+            }
+            out.push("$elapsed")
+            // Consume the checksum so the work cannot be dropped.
+            if sum.hits != warm.hits {
+                std.sys.Stdio.eprintln("checksum changed between runs")
+                return 3
+            }
+        }
+        out.push("],\"hits\":${warm.hits},")
+        out.push("\"price_sum\":${warm.price_sum},\"distance_sum\":${warm.distance_sum}}\n")
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { path: p, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $p")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            1
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bad JSON")
+            1
+        },
+    }
+}

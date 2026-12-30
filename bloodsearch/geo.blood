@@ -1,0 +1,48 @@
+/// Haversine distance, ported from Brimful's `app/geo.py`.
+///
+/// Every step is in the same order and the same associativity as the Python,
+/// so the two agree bit for bit wherever `sin`, `cos`, `asin` and `sqrt` do.
+namespace bloodsearch
+
+pub const EARTH_RADIUS_KM: f64 = 6371.0
+pub const KM_PER_MILE: f64 = 1.609344
+
+/// `math.radians`: CPython multiplies by a precomputed `pi / 180`, so the
+/// parentheses here are load-bearing, not decoration.
+pub fn radians(degrees: f64) -> f64 {
+    degrees * (std.f64.PI / 180.0)
+}
+
+/// Great-circle distance between two points, in kilometres.
+pub fn haversine_km(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
+    let phi1 = radians(lat1)
+    let phi2 = radians(lat2)
+    let d_phi = radians(lat2 - lat1)
+    let d_lambda = radians(lng2 - lng1)
+
+    let sin_phi = std.f64.sin(d_phi / 2.0)
+    let sin_lambda = std.f64.sin(d_lambda / 2.0)
+    let a = sin_phi * sin_phi
+        + std.f64.cos(phi1) * std.f64.cos(phi2) * (sin_lambda * sin_lambda)
+
+    2.0 * EARTH_RADIUS_KM * std.f64.asin(std.f64.sqrt(a))
+}
+
+/// Great-circle distance between two points, in miles.
+pub fn haversine_miles(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
+    haversine_km(lat1, lng1, lat2, lng2) / KM_PER_MILE
+}
+
+/// Two decimal places, nearest, ties to even.
+///
+/// This is not CPython's `round(x, 2)` in general. CPython rounds the exact
+/// decimal expansion of the double; scaling by 100 first rounds whatever the
+/// multiply landed on, and the two differ when the product straddles a half
+/// (`2.675` is the classic case: CPython says `2.67`, this says `2.68`).
+///
+/// They agree on every one of the 164,037 distances this benchmark produces,
+/// which `python/check_round.py` re-checks on each run. It matters only
+/// through the sort key, and only for stations tied on price.
+pub fn round2(x: f64) -> f64 {
+    std.f64.round_ties_even(x * 100.0) / 100.0
+}

@@ -1,0 +1,9 @@
+[project]
+name = "brimful-blood-bench"
+version = "0.1.0"
+description = "Brimful's station search, in Python and in Blood, measured side by side"
+requires-python = "==3.14.*"
+dependencies = []
+
+[tool.uv]
+package = false

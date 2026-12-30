@@ -1,0 +1,193 @@
+/// The search loop from `get_stations()` in Brimful's `app/main.py`.
+namespace bloodsearch
+
+/// The four grades, named as the Fuel Finder API names them.
+@derive(Copy, Eq, std.Json)
+pub enum Fuel {
+    @std.Json(rename: "E10") E10
+    @std.Json(rename: "E5") E5
+    @std.Json(rename: "B7_STANDARD") B7Standard
+    @std.Json(rename: "B7_PREMIUM") B7Premium
+}
+
+/// A forecourt's board. A grade it does not sell is `.None`, never a blank.
+@derive(Copy, std.Json)
+pub struct Prices {
+    @std.Json(rename: "E10") pub e10: Option<f64>
+    @std.Json(rename: "E5") pub e5: Option<f64>
+    @std.Json(rename: "B7_STANDARD") pub b7_standard: Option<f64>
+    @std.Json(rename: "B7_PREMIUM") pub b7_premium: Option<f64>
+}
+
+@derive(std.Json)
+pub struct Station {
+    pub id: str
+    pub lat: f64
+    pub lng: f64
+    pub prices: Prices
+}
+
+@derive(std.Json)
+pub struct StationFile {
+    pub stations: Vec<Station>
+}
+
+@derive(Copy, std.Json)
+pub struct Search {
+    pub lat: f64
+    pub lng: f64
+    pub fuel: Fuel
+    pub radius: f64
+}
+
+@derive(std.Json)
+pub struct SearchFile {
+    pub searches: Vec<Search>
+}
+
+/// One row of the answer. `exact` is the distance before rounding, kept so
+/// the two ports can be compared below the two decimals the sort uses.
+pub struct Hit {
+    pub id: str
+    pub price: f64
+    pub rounded: f64
+    pub exact: f64
+}
+
+/// The price of `fuel` on this board, standing in for Python's
+/// `station["prices"].get(fuel)`.
+pub fn price_of(prices: Prices, fuel: Fuel) -> Option<f64> {
+    match fuel {
+        .E10 => prices.e10,
+        .E5 => prices.e5,
+        .B7Standard => prices.b7_standard,
+        .B7Premium => prices.b7_premium,
+    }
+}
+
+/// Cheapest first, ties broken by the distance the user is shown.
+///
+/// `sort_by` keeps equal items in order, which is what Python's stable sort
+/// does, so stations tied on both keys stay in input order in both ports.
+fn order(mut hits: Vec<Hit>) {
+    hits.sort_by { a, b =>
+        if a.price < b.price {
+            .Less
+        } else if a.price > b.price {
+            .Greater
+        } else if a.rounded < b.rounded {
+            .Less
+        } else if a.rounded > b.rounded {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+}
+
+/// Stations within `radius` miles that sell `fuel`, cheapest first.
+pub fn search_original(
+    stations: [Station],
+    lat: f64,
+    lng: f64,
+    fuel: Fuel,
+    radius: f64,
+) -> Vec<Hit> {
+    let found: Vec<Hit> = []
+
+    for station in stations {
+        let .Some(price) = price_of(station.prices, fuel) else {
+            continue
+        }
+
+        let distance = haversine_miles(lat, lng, station.lat, station.lng)
+        if distance > radius {
+            continue
+        }
+
+        found.push(Hit {
+            id: station.id.clone(),
+            price: price,
+            rounded: round2(distance),
+            exact: distance,
+        })
+    }
+
+    order(mut found)
+    found
+}
+
+/// One degree of latitude is this many miles, everywhere on the sphere.
+pub const MILES_PER_DEGREE_LAT: f64 =
+    (std.f64.PI / 180.0) * EARTH_RADIUS_KM / KM_PER_MILE
+
+/// Grows the box by a relative hair, so rounding in the half-width can never
+/// make it smaller than the circle. A box too big only sends extra stations
+/// to the haversine, which then rejects them on distance; a box too small
+/// would drop a station that belongs in the answer.
+const BBOX_SLACK: f64 = 1.0 + 1e-12
+
+/// A latitude/longitude box that is never smaller than the radius circle.
+pub fn bbox_for(lat: f64, lng: f64, radius: f64) -> (f64, f64, f64, f64) {
+    let d_lat = radius / MILES_PER_DEGREE_LAT * BBOX_SLACK
+
+    // Longitude degrees shrink towards the poles, so size the box on the
+    // highest latitude it can reach. A box that touches a pole becomes the
+    // whole world rather than a divide by nearly zero.
+    let worst_lat = std.f64.min(std.f64.abs(lat) + d_lat, 90.0)
+    let cos_worst = std.f64.cos(radians(worst_lat))
+    let d_lng = if cos_worst < 1e-9 {
+        180.0
+    } else {
+        std.f64.min(d_lat / cos_worst * BBOX_SLACK, 180.0)
+    }
+
+    (lat - d_lat, lat + d_lat, lng - d_lng, lng + d_lng)
+}
+
+/// Same answers as `search_original`, with a box test before the trig.
+pub fn search_bbox(
+    stations: [Station],
+    lat: f64,
+    lng: f64,
+    fuel: Fuel,
+    radius: f64,
+) -> Vec<Hit> {
+    let box = bbox_for(lat, lng, radius)
+    let lat_lo = box.0
+    let lat_hi = box.1
+    let lng_lo = box.2
+    let lng_hi = box.3
+
+    let found: Vec<Hit> = []
+
+    for station in stations {
+        let .Some(price) = price_of(station.prices, fuel) else {
+            continue
+        }
+
+        let s_lat = station.lat
+        if s_lat < lat_lo || s_lat > lat_hi {
+            continue
+        }
+        let s_lng = station.lng
+        if s_lng < lng_lo || s_lng > lng_hi {
+            continue
+        }
+
+        let distance = haversine_miles(lat, lng, s_lat, s_lng)
+        if distance > radius {
+            continue
+        }
+
+        found.push(Hit {
+            id: station.id.clone(),
+            price: price,
+            rounded: round2(distance),
+            exact: distance,
+        })
+    }
+
+    order(mut found)
+    found
+}

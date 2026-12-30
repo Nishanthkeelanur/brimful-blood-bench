@@ -1,0 +1,5 @@
+Package {
+    name: "bloodsearch"
+    version: "0.1.0"
+    entry: "bloodsearch.main"
+}

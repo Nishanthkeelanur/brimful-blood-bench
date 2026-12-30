@@ -1,0 +1,103 @@
+/// Brimful's `tests/test_geo.py`, ported case for case.
+namespace bloodsearch
+
+const LEICESTER_LAT: f64 = 52.6355
+const LEICESTER_LNG: f64 = -1.1335
+const COVENTRY_LAT: f64 = 52.4081
+const COVENTRY_LNG: f64 = -1.5096
+const LONDON_LAT: f64 = 51.5074
+const LONDON_LNG: f64 = -0.1278
+
+/// `pytest.approx(expected, abs: tol)`.
+fn close(actual: f64, expected: f64, tol: f64) -> bool {
+    std.f64.abs(actual - expected) <= tol
+}
+
+test "zero distance to itself" {
+    assert haversine_km(LEICESTER_LAT, LEICESTER_LNG, LEICESTER_LAT, LEICESTER_LNG) == 0.0
+}
+
+test "leicester to coventry is about 22 miles" {
+    let miles = haversine_miles(LEICESTER_LAT, LEICESTER_LNG, COVENTRY_LAT, COVENTRY_LNG)
+    assert miles > 22.0 && miles < 23.0
+}
+
+test "leicester to london is about 90 miles" {
+    let miles = haversine_miles(LEICESTER_LAT, LEICESTER_LNG, LONDON_LAT, LONDON_LNG)
+    assert miles > 88.0 && miles < 93.0
+}
+
+test "one degree of latitude is about 111 km" {
+    assert close(haversine_km(52.0, -1.0, 53.0, -1.0), 111.19, 0.1)
+}
+
+test "distance is symmetric" {
+    let there = haversine_km(LEICESTER_LAT, LEICESTER_LNG, COVENTRY_LAT, COVENTRY_LNG)
+    let back = haversine_km(COVENTRY_LAT, COVENTRY_LNG, LEICESTER_LAT, LEICESTER_LNG)
+    // pytest.approx's default is a relative tolerance of 1e-6.
+    assert close(there, back, 1e-6 * std.f64.abs(back))
+}
+
+test "miles and km agree" {
+    let km = haversine_km(LEICESTER_LAT, LEICESTER_LNG, COVENTRY_LAT, COVENTRY_LNG)
+    let miles = haversine_miles(LEICESTER_LAT, LEICESTER_LNG, COVENTRY_LAT, COVENTRY_LNG)
+    assert close(km / miles, 1.609344, 1e-6 * 1.609344)
+}
+
+test "antipodes is half the circumference" {
+    let km = haversine_km(0.0, 0.0, 0.0, 180.0)
+    let expected = std.f64.PI * 6371.0
+    assert close(km, expected, 1e-9 * expected)
+}
+
+test "crossing the prime meridian" {
+    assert close(haversine_km(52.0, -0.5, 52.0, 0.5), 68.5, 0.5)
+}
+
+// The two cases below are not in `test_geo.py`. They pin down the pieces the
+// Python version gets from the language rather than from `geo.py`: the
+// rounding the sort key uses, and the box the second design round adds.
+
+test "round2 agrees with CPython's round(x, 2)" {
+    assert round2(1.0) == 1.0
+    assert round2(1.005) == 1.0
+    assert round2(1.015) == 1.01
+    assert round2(0.125) == 0.12
+    assert round2(0.135) == 0.14
+    assert round2(0.145) == 0.14
+    assert round2(1.045) == 1.04
+}
+
+test "round2 is not CPython's round for a product that straddles a half" {
+    // Honest about the one way these two differ. CPython says 2.67 because it
+    // rounds the decimal expansion; scaling by 100 overshoots the half.
+    assert round2(2.675) == 2.68
+}
+
+/// How far a circle of `radius` miles about `lat` actually reaches, in degrees
+/// of latitude and of longitude. Both are closed forms on a sphere; the
+/// longitude one is `asin(sin(r/R) / cos(lat))`, reached north or south of the
+/// centre rather than due east of it.
+fn circle_reach(lat: f64, radius: f64) -> (f64, f64) {
+    let per_degree = std.f64.PI / 180.0
+    let ang = radius * KM_PER_MILE / EARTH_RADIUS_KM
+    let d_lat = ang / per_degree
+    let d_lng = std.f64.asin(std.f64.sin(ang) / std.f64.cos(radians(lat))) / per_degree
+    (d_lat, d_lng)
+}
+
+test "the bounding box contains the circle it stands in for" {
+    let lats: Vec<f64> = [0.0, 12.5, 49.9, 52.6355, 58.7, 71.0]
+    let radii: Vec<f64> = [1.0, 5.0, 12.0, 25.0]
+    for lat in lats {
+        for radius in radii {
+            let lng = -1.1335
+            let box = bbox_for(lat, lng, radius)
+            let reach = circle_reach(lat, radius)
+            assert box.1 - lat >= reach.0
+            assert lat - box.0 >= reach.0
+            assert box.3 - lng >= reach.1
+            assert lng - box.2 >= reach.1
+        }
+    }
+}
